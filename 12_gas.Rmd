@@ -1,0 +1,167 @@
+---
+title: "12_gas"
+author: "Samuele Antonello 162640"
+date: "2026-12-06"
+output:
+  prettydoc::html_pretty:
+    theme: architect
+    highlight: github
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+# European gas pipeline network
+
+Lavoriamo sulla rete europea dei gasdotti, i dati provengono dal sito dell'IEA. I nodi di questa rete sono i paesi e gli archi le tubature non orientate, pesate con il flusso cumulato di gas.
+Procediamo caricando i dati:
+
+```{r}
+library(igraph)
+library(tidyverse)
+
+g = read_graph("gas.xml", format = "graphml")
+
+#vediamo il numero di nodi e archi di questo grafo e se risulta connesso
+vcount(g)
+ecount(g)
+is_connected(g)
+```
+Siccome la rete è non orientata e connessa la centralità è ben definita per tutti i paesi.
+
+# Punto 1: sulla rete del gas calcolare e confrontare la centralità di katz e il power.
+
+
+
+```{r}
+A = as_adjacency_matrix(g, attr = "weight", sparse = FALSE)
+r = max(abs(eigen(A)$values))
+r
+
+# calcolo katz centrality
+alpha = 0.85 / r
+katz = alpha_centrality(g, alpha = alpha, exo = 1, weights = "weight")
+
+# calcolo power
+n = vcount(g)
+beta = -0.85 / r
+power = as.vector(solve(diag(n) - beta * A, A%*% rep(1,n)))
+```
+Confrontiamo ora le due misure, queste hanno scale diverse quindi oltre ai valori guardiamo i ranghi (1 = paese più centrale o potente):
+
+```{r}
+gas = tibble(country = V(g)$name, katz = katz, power = power)|>
+  mutate(
+    rank_katz = rank(-katz),
+    rank_power = rank(-power)
+  )
+gas|>
+  arrange(rank_katz)
+```
+
+Ora possiamo misurare quanto queste due classifiche si somigliano con la correlazione di Spearman:
+
+```{r}
+cor(gas$katz, gas$power, method = "spearman")
+```
+Il coefficiente vale 0.65, suggerendo una relazione positiva moderatamente forte, le due classifiche quindi sono in parte concordi, i paesi con centralità di katz alta tendono ad avere anche un power alto.
+
+# Punto 2: Identifichiamo paesi potenti che non sono centrali e paesi centrali che non sono potenti
+
+Per individuare i paesi in cui le due misure si discostano usiamo le classifiche, che sono confrontabili anche se le scale dei due indici sono diverse, dato che la rete ha 41 paesi consideriamo in testa i primi $k = 10$ paesi (circa il 25% del totale) e possiamo dire:
+
+- Paese potente ma non centrale: paese in top 10 potenza e fuori dalla top 10 centralità;
+- Paese centrale ma non potente: paese in top 10 centralità e fuori dalla top 10 potenza.
+
+```{r}
+k = 10
+
+gas = gas|>
+  mutate(rank_diff = rank_katz-rank_power)
+
+#paesi potenti ma non centrali:
+gas|>
+  filter(rank_power <= k, rank_katz > k)|>
+  arrange(rank_power)
+
+#paesi centrali ma non potenti:
+gas|>
+  filter(rank_katz <= k, rank_power > k)|>
+  arrange(rank_katz)
+```
+Vediamo anche i paesi con la differenza di rango più grande, in un senso e nell'altro:
+```{r}
+gas|>
+  arrange(desc(rank_diff))|>
+  head(5)
+gas|>
+  arrange(rank_diff)|>
+  head(5)
+```
+
+Visualizziamo le due classifiche con un grafico a dispersione. I paesi sulla diagonale hanno lo stesso rango nelle due misure, quelli sopra la diagonale sono più potenti che centrali, quelli sotto sono più centrali che potenti:
+
+
+```{r}
+gas |>
+  mutate(label = country) |>
+  ggplot(aes(x = rank_katz, y = rank_power)) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+  geom_point() +
+  geom_text(aes(label = label), vjust = -0.8, size = 3, check_overlap = TRUE) +
+  labs(
+    x = "Rango centralità di Katz (1 = più centrale)",
+    y = "Rango power (1 = più potente)",
+    title = "Centralità e power a confronto"
+  )
+```
+
+I punti seguono la diagonale, quindi le due classifiche sono concordi in buona parte, coerente con il coefficiente di Spearman calcolato prima.
+
+# Punto 3: visualizzazione della rete:
+Disegnamo ora la rete del gas con i paesi come nodi e gasdotti come archi, in due versioni:
+
+- Dimensione dei nodi in proporzione alla centralità di katz;
+- Dimensione dei nodi in proporzione alla potenza.
+In entrambi i casi lo spessore degli archi è proporzionale al flusso di gas.
+
+```{r}
+library(ggraph)
+#riscaliamo i dati per evitare valori negativi
+rescale01 = function(x){
+  (x-min(x)) / (max(x)-min(x))
+}
+
+V(g)$katz = rescale01(katz)
+V(g)$power = rescale01(power)
+
+set.seed(123)
+layout = create_layout(g, layout = "fr")
+```
+
+Vediamo ora la rete con la dimensione dei nodi in proprozione alla centralità di katz:
+
+```{r}
+ggraph(layout) +
+  geom_edge_link(aes(edge_width = weight), colour = "grey60", alpha = 0.6) +
+  geom_node_point(aes(size = katz), colour = "steelblue") +
+  geom_node_text(aes(label = short_name), size = 3, vjust = -1.2, check_overlap = TRUE) +
+  scale_edge_width(range = c(0.2, 3), name = "Flusso di gas") +
+  scale_size(range = c(1, 12), name = "Katz (riscalata)") +
+  labs(title = "Rete del gas: centralità di Katz")
+```
+Ora la dimensione dei nodi in proporzione alla potenza:
+```{r}
+ggraph(layout) +
+  geom_edge_link(aes(edge_width = weight), colour = "grey60", alpha = 0.6) +
+  geom_node_point(aes(size = power), colour = "red") +
+  geom_node_text(aes(label = short_name), size = 3, vjust = -1.2, check_overlap = TRUE) +
+  scale_edge_width(range = c(0.2, 3), name = "Flusso di gas") +
+  scale_size(range = c(1, 12), name = "Power (riscalato)") +
+  labs(title = "Rete del gas: power")
+```
+
+Confrontando i due grafici vediamo che la Germania è il nodo più grande in entrambi (è il paese più centrale e anche il più potente) ed ha collegamenti molto spessi.
+Nel grafico di katz, vicino alla Germania troviamo altri paesi rappresentati da un nodo grande, sono la Repubblica ceca, Belgio, Norvegia e Regno Unito, cioè i paesi che si scambiano il flusso di gas più elevato e sono collegati tra loro e ad altri hub.
+Nel grafico della potenza la situazione cambia perchè ad esempio la Repubblica ceca diventa quasi invisibile, anche i Paesi bassi e la Russia diventano poco significativi, ciò ci mostra che questi paesi sono centrali perchè collegati a grandi hub ma non sono anche potenti perchè i propri vicini sono a loro volta forti e non dipendono da loro.
